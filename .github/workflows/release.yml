@@ -93,22 +93,53 @@ jobs:
         run: dotnet --info
 
       # ── Publish ─────────────────────────────────────────────────────
-      # 用仓库自带的 publish profile（Release / win-x64 / 单文件 / 自包含 /
-      # ReadyToRun / 单文件压缩），与 README 里 `.\build.ps1 -Publish` 等价。
+      # 与 src/Properties/PublishProfiles/win-x64.pubxml 完全等价的显式属性
+      # （Release / win-x64 / 单文件 / 自包含 / ReadyToRun / 单文件压缩）。
+      # 不用 -p:PublishProfile=win-x64：profile 里带 <Platform>x64</Platform>，
+      # 在 CI 上叠 -o 和 -p:Version 时容易和项目默认的平台/输出路径打架，
+      # 属性直接写在命令行上更可控，也不会悄悄被 profile 里的值覆盖。
       - name: Publish wslop.exe
         shell: pwsh
         env:
           VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
           FILE_VERSION: ${{ steps.version.outputs.FILE_VERSION }}
         run: |
-          dotnet publish src/wslop.csproj `
+          # dotnet 会把进度和警告写到 stderr，而 pwsh 步骤默认
+          # $ErrorActionPreference=stop：一旦用 2>&1 合并流，正常输出就会被
+          # 当成终止错误。这里放宽 EAP，改成自己检查 $LASTEXITCODE。
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force ./artifacts | Out-Null
+          $log = './artifacts/publish.log'
+
+          Write-Host "Version=$env:VERSION_NAME FileVersion=$env:FILE_VERSION"
+          Write-Host "dotnet: $(& dotnet --version)"
+
+          $out = & dotnet publish src/wslop.csproj `
             -c Release `
-            -p:PublishProfile=win-x64 `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:PublishReadyToRun=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=embedded `
             -p:Version=$env:VERSION_NAME `
             -p:FileVersion=$env:FILE_VERSION `
             -p:AssemblyVersion=$env:FILE_VERSION `
-            -o ./artifacts/dist
-          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
+            -o ./artifacts/dist *>&1 | ForEach-Object { "$_" }
+          $code = $LASTEXITCODE
+          $out | Write-Host
+          $out | Set-Content -Path $log
+
+          if ($code -ne 0) {
+            # 把真正的 MSBuild 错误写进 annotation：job 日志的下载接口需要仓库
+            # 管理员权限，annotation 则任何人都能读，排障全靠它。
+            $errs = ($out | Select-String -Pattern '\berror\b' |
+              Select-Object -First 8 | ForEach-Object { $_.Line.Trim() }) -join ' || '
+            if (-not $errs) { $errs = ($out | Select-Object -Last 20) -join ' || ' }
+            Write-Host "::error title=dotnet publish failed::$errs"
+            throw "dotnet publish failed ($code)"
+          }
 
       - name: Verify published binary
         shell: pwsh
