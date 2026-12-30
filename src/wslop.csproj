@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+
+    <!-- The selection UI is written directly against Win32 (see NativeMethods.cs).
+         No WPF / WinForms dependency: it keeps startup fast and the published
+         single file small. -->
+    <UseWPF>false</UseWPF>
+    <UseWindowsForms>false</UseWindowsForms>
+
+    <AssemblyName>wslop</AssemblyName>
+    <RootNamespace>Wslop</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>wslop</Product>
+    <Description>A slop compatible screen region selector for Windows 11.</Description>
+
+    <!-- Per-Monitor V2 DPI awareness: must be declared before any HWND exists,
+         so that coordinates are physical pixels for every monitor. -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- Custom Program.Main (needed for stdout/stderr handling and exit codes). -->
+    <StartupObject>Wslop.Program</StartupObject>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <NeutralLanguage>en</NeutralLanguage>
+
+    <!-- Single file publish defaults (see Properties/PublishProfiles/win-x64.pubxml) -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>embedded</DebugType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+</Project>
+
