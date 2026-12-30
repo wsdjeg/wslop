@@ -20,8 +20,9 @@
     <Description>A slop compatible screen region selector for Windows 11.</Description>
 
     <!-- Keep $(InformationalVersion) == $(Version), i.e. no "+<source sha>"
-         suffix, so `wslop --version` prints exactly the version that identifies
-         the published artifact (the CI workflow asserts on that string). -->
+         suffix, so the version printed by the version flag is exactly the one
+         that identifies the published artifact (the CI workflow asserts on
+         that string). -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
 
     <!-- Per-Monitor V2 DPI awareness: must be declared before any HWND exists,
