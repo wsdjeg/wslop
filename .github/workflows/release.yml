@@ -1,0 +1,319 @@
+---
+name: Build & Release
+
+on:
+  pull_request:
+    branches: ["master"]
+  push:
+    branches: ["master"]
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # 正式发版（chore: release 提交）和 tag 推送不被取消
+  cancel-in-progress: "${{ !(startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, 'chore: release')) }}"
+
+jobs:
+  # ── 构建 ────────────────────────────────────────────────────────────
+  # wslop 是纯 Win32 的 Windows 程序（WinExe + 单文件自包含 publish），
+  # 直接在 windows-latest 上构建，产物是一个 wslop.exe，用户无需装 .NET。
+  build:
+    runs-on: windows-latest
+    outputs:
+      version_name: ${{ steps.version.outputs.VERSION_NAME }}
+      build_time: ${{ steps.version.outputs.BUILD_TIME }}
+      short_sha: ${{ steps.version.outputs.SHORT_SHA }}
+      asset_name: ${{ steps.version.outputs.ASSET_NAME }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      # ── 版本号 ──────────────────────────────────────────────────────
+      #   · 推送 v* tag        → 以 tag 名为准（v1.2.0 → 1.2.0）。tag 是用户的
+      #                          明确意图，若改用 csproj 的 <Version>，
+      #                          gh release create 会另建一个 v1.0.0 的 tag，
+      #                          和刚推的 v1.2.0 打架。
+      #   · "chore: release" 提交 → 用 src/wslop.csproj 的 <Version>
+      #   · 其它 master 推送（开发版）→ csproj <Version> + -dev-<short sha>
+      # 命名格式与 release 资源名、下载链接三处必须一致，改一处要改另一处。
+      - name: Determine version
+        id: version
+        shell: pwsh
+        env:
+          SHA: ${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          $csproj = Get-Content src/wslop.csproj -Raw
+          if ($csproj -match '<Version>\s*([^<\s]+)\s*</Version>') {
+            $base = $Matches[1]
+          } else {
+            throw 'Could not read <Version> from src/wslop.csproj'
+          }
+
+          $shortSha = $env:SHA.Substring(0, 7)
+          $isTag = ($env:REF_TYPE -eq 'tag')
+          $isRelease = $isTag -or ($env:COMMIT_MSG -like '*chore: release*')
+
+          if ($isTag) {
+            $tagVersion = $env:TAG -replace '^v', ''
+            if ($tagVersion -notmatch '^\d+\.\d+\.\d+') {
+              throw "tag '$env:TAG' is not a version tag (expected v1.2.3)"
+            }
+            $base = $tagVersion
+          }
+
+          $versionName = if ($isRelease) { $base } else { "$base-dev-$shortSha" }
+          # exe 的 FileVersion / AssemblyVersion 只能是 4 段以内的纯数字，
+          # 所以把 -dev-<sha> 这类后缀剥掉（VERSION_NAME 仍然保留完整字符串）
+          $fileVersion = ($base -replace '[^0-9.].*$', '')
+          if ($fileVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $fileVersion = "$fileVersion.0" }
+
+          $buildTime = (Get-Date).ToUniversalTime().ToString('yyyyMMdd_HHmmss')
+          $assetName = "wslop-v$versionName-win-x64.exe"
+
+          Write-Host "base=$base release=$isRelease name=$versionName file=$fileVersion"
+          "VERSION_NAME=$versionName"      >> $env:GITHUB_OUTPUT
+          "FILE_VERSION=$fileVersion"      >> $env:GITHUB_OUTPUT
+          "BUILD_TIME=$buildTime"          >> $env:GITHUB_OUTPUT
+          "SHORT_SHA=$shortSha"            >> $env:GITHUB_OUTPUT
+          "ASSET_NAME=$assetName"          >> $env:GITHUB_OUTPUT
+
+      - name: Show SDK info
+        run: dotnet --info
+
+      # ── Publish ─────────────────────────────────────────────────────
+      # 用仓库自带的 publish profile（Release / win-x64 / 单文件 / 自包含 /
+      # ReadyToRun / 单文件压缩），与 README 里 `.\build.ps1 -Publish` 等价。
+      - name: Publish wslop.exe
+        shell: pwsh
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
+          FILE_VERSION: ${{ steps.version.outputs.FILE_VERSION }}
+        run: |
+          dotnet publish src/wslop.csproj `
+            -c Release `
+            -p:PublishProfile=win-x64 `
+            -p:Version=$env:VERSION_NAME `
+            -p:FileVersion=$env:FILE_VERSION `
+            -p:AssemblyVersion=$env:FILE_VERSION `
+            -o ./artifacts/dist
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
+
+      - name: Verify published binary
+        shell: pwsh
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
+        run: |
+          $exe = './artifacts/dist/wslop.exe'
+          if (-not (Test-Path $exe)) { throw "publish output missing: $exe" }
+          $size = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+          Write-Host "wslop.exe: $size MB"
+
+          # --self-test 是不需要窗口的纯逻辑自检（格式展开 / 参数解析 / 虚拟桌面坐标换算），
+          # README 里明确说了它可以在构建机上跑，这里就当作 CI 的冒烟测试。
+          $out = & $exe --self-test 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "wslop --self-test failed ($LASTEXITCODE)" }
+
+          # 版本号必须是这次构建注入的那一个：本步验证 -p:Version 真的进了
+          # 程序集，并且 Cli.VersionString 是读程序集而不是写死的常量。
+          $out = (& $exe --version 2>&1 | Out-String).Trim()
+          Write-Host "version output: $out"
+          if ($LASTEXITCODE -ne 0) { throw "wslop --version failed ($LASTEXITCODE)" }
+          if ($out -ne "wslop $env:VERSION_NAME") {
+            throw "version mismatch: expected 'wslop $env:VERSION_NAME', got '$out'"
+          }
+
+      - name: Rename asset
+        shell: pwsh
+        env:
+          ASSET_NAME: ${{ steps.version.outputs.ASSET_NAME }}
+        run: |
+          New-Item -ItemType Directory -Force ./artifacts/upload | Out-Null
+          Copy-Item ./artifacts/dist/wslop.exe "./artifacts/upload/$env:ASSET_NAME"
+          Get-FileHash "./artifacts/upload/$env:ASSET_NAME" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $env:ASSET_NAME" } |
+            Set-Content ./artifacts/upload/SHA256SUMS.txt -Encoding ascii
+          Get-ChildItem ./artifacts/upload | Format-Table Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wslop-win-x64
+          path: artifacts/upload/*
+          retention-days: 1
+
+  # ── PR：只验证能构建、自检通过 ─────────────────────────────────────
+  pr-check:
+    needs: [build]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: PR Build OK
+        run: echo "PR build completed successfully"
+
+  # ── PreRelease：master 上的开发版（非 chore: release） ─────────────
+  prerelease:
+    needs: [build]
+    if: "github.event_name == 'push' && github.ref == 'refs/heads/master' && !contains(github.event.head_commit.message, 'chore: release')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: wslop-win-x64
+          path: ./dist
+
+      - name: List assets
+        run: ls -l ./dist
+
+      - name: Delete old prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete prerelease --yes --cleanup-tag || echo "prerelease release not deleted (absent or already gone)"
+          # 显式再删一次 tag ref，保证下面的 gh release create 一定是「新建 tag」，
+          # 而不是复用指向旧 commit 的 tag。
+          gh api --method DELETE "repos/${{ github.repository }}/git/refs/tags/prerelease" >/dev/null || true
+
+      - name: Write prerelease notes
+        env:
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          SHORT_SHA: ${{ needs.build.outputs.short_sha }}
+          BUILD_TIME: ${{ needs.build.outputs.build_time }}
+          ASSET_NAME: ${{ needs.build.outputs.asset_name }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "**版本**: ${VERSION_NAME}"
+            echo "**构建**: ${SHORT_SHA}"
+            echo "**时间**: ${BUILD_TIME}"
+            echo ""
+            echo "${COMMIT_MSG}"
+            echo ""
+            echo "## 下载"
+            echo ""
+            echo "| 平台 | 文件 | 说明 |"
+            echo "|------|------|------|"
+            echo "| Windows x64 | [${ASSET_NAME}](https://github.com/${REPO}/releases/download/prerelease/${ASSET_NAME}) | 单文件自包含，不需要装 .NET 运行时 |"
+            echo "| 校验 | [SHA256SUMS.txt](https://github.com/${REPO}/releases/download/prerelease/SHA256SUMS.txt) | SHA-256 校验值 |"
+            echo ""
+            echo "> 开发版，可能包含未完成功能"
+          } > ./release_notes.md
+
+      # ── 用 gh CLI + nick-fields/retry 替代 softprops/action-gh-release@v1，
+      #    避开 GitHub asset upload 偶发 502 Bad Gateway。
+      - name: Create PreRelease (retry on 5xx)
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          retry_on: error
+          command: |
+            gh release create prerelease \
+              --target ${{ github.sha }} \
+              --prerelease \
+              --title "PreRelease v${{ needs.build.outputs.version_name }}" \
+              --notes-file ./release_notes.md \
+              ./dist/${{ needs.build.outputs.asset_name }} \
+              ./dist/SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── Release：正式发版 ──────────────────────────────────────────────
+  # 两种触发方式：
+  #   1. push "chore: release" 到 master（主要方式，action 自动创建 tag）
+  #   2. 手动推送 v* tag（兼容方式）
+  release:
+    needs: [build]
+    if: "startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/master' && contains(github.event.head_commit.message, 'chore: release'))"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: wslop-win-x64
+          path: ./dist
+
+      - name: List assets
+        run: ls -l ./dist
+
+      # 重跑时先清掉旧 release。只有非 tag 触发才清理 tag：手动推 v1.2.0 时
+      # 那个 tag 是用户刚推的，用 --cleanup-tag 删掉再让 gh 重建会把它变成
+      # 轻量 tag；保留原 tag 更贴近用户的意图。
+      - name: Delete old release if exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          REPO: ${{ github.repository }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+        run: |
+          gh release delete "v${VERSION_NAME}" --yes || echo "release not deleted (absent or already gone)"
+          if [ "$REF_TYPE" != "tag" ]; then
+            gh api --method DELETE "repos/${REPO}/git/refs/tags/v${VERSION_NAME}" >/dev/null || true
+          fi
+
+      - name: Write release notes
+        env:
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          BUILD_TIME: ${{ needs.build.outputs.build_time }}
+          ASSET_NAME: ${{ needs.build.outputs.asset_name }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "**版本**: ${VERSION_NAME}"
+            echo "**构建时间**: ${BUILD_TIME}"
+            echo ""
+            echo "${COMMIT_MSG}"
+            echo ""
+            # 下载链接：tag 名与 gh release create 的 tag 一致（v{version}），
+            # 资源名与下面 gh release create 传的文件名一致，改一处就要改另一处。
+            echo "## 下载"
+            echo ""
+            echo "| 平台 | 文件 | 说明 |"
+            echo "|------|------|------|"
+            echo "| Windows x64 | [${ASSET_NAME}](https://github.com/${REPO}/releases/download/v${VERSION_NAME}/${ASSET_NAME}) | 单文件自包含，不需要装 .NET 运行时 |"
+            echo "| 校验 | [SHA256SUMS.txt](https://github.com/${REPO}/releases/download/v${VERSION_NAME}/SHA256SUMS.txt) | SHA-256 校验值 |"
+            echo ""
+            echo "放到 PATH 里即可："
+            echo ""
+            echo '```'
+            echo "wslop.exe -f '{\"x\":%x,\"y\":%y,\"w\":%w,\"h\":%h}'"
+            echo '```'
+          } > ./release_notes.md
+
+      # ── gh release create 会自动创建 tag（用 GITHUB_TOKEN 创建的 tag 不会
+      #    触发新的 workflow），--target 确保 tag 打在正确的 commit 上。
+      - name: Create Release (retry on 5xx)
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          retry_on: error
+          command: |
+            gh release create v${{ needs.build.outputs.version_name }} \
+              --target ${{ github.sha }} \
+              --title "Release v${{ needs.build.outputs.version_name }}" \
+              --notes-file ./release_notes.md \
+              ./dist/${{ needs.build.outputs.asset_name }} \
+              ./dist/SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+

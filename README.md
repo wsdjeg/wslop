@@ -63,6 +63,41 @@ Copy it anywhere (for example onto your `PATH`) — it is fully self-contained.
 dotnet build src\wslop.csproj -c Debug
 ```
 
+## Releases
+
+Every package is built by GitHub Actions
+([`.github/workflows/release.yml`](.github/workflows/release.yml)) on
+`windows-latest` and attached to a release, so nobody has to have the .NET 10
+SDK installed to get a binary.
+
+| Trigger | Result |
+| --- | --- |
+| pull request to `master` | build + `--self-test` must pass, no release |
+| push to `master` | updates the rolling **`prerelease`** with a `-dev-<sha>` build |
+| push a `v*` tag | **Release** for that tag (`v1.2.0` → version `1.2.0`) |
+| push a commit containing `chore: release` | **Release** using `<Version>` from `src/wslop.csproj`, tag created by the workflow |
+
+Each release carries:
+
+- `wslop-v<version>-win-x64.exe` — the single-file, self-contained build;
+- `SHA256SUMS.txt` — its SHA-256 checksum.
+
+The version baked into the binary comes from the same place as the file name,
+and `wslop.exe --version` prints it — CI asserts on that
+(`wslop <version>`), so a build that reports the wrong version fails instead of
+being published. The version is therefore never hard coded in the source; it
+comes from `src/wslop.csproj`'s `<Version>` (or the pushed tag).
+
+To cut a release by hand, bump `<Version>` in `src/wslop.csproj` and either
+push the matching tag:
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
+
+or commit with `chore: release` in the message and let the workflow print the
+tag.
+
 ## Usage
 
 ```
@@ -257,6 +292,8 @@ reader went away.
 wslop.sln
 build.ps1                          build / publish / self-test helper
 README.md
+.github/
+  workflows/release.yml            CI: build, --self-test, prerelease / release
 examples/
   wslop.lua                        Neovim helper module (async + sync)
 src/

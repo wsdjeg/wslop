@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 
 namespace Wslop;
@@ -32,7 +33,45 @@ internal sealed class CliParseException : Exception
 internal static class Cli
 {
     public const string ProgramName = "wslop";
-    public const string VersionString = "1.0.0";
+
+    /// <summary>
+    /// The version reported by <c>--version</c> and in the help header.  Read
+    /// from the assembly so that whatever the build baked in (<c>-p:Version=...</c>,
+    /// e.g. <c>1.0.0-dev-abc1234</c> for a CI dev build) is exactly what the
+    /// binary prints.  A hard coded constant would silently disagree with the
+    /// artifact that was actually published.
+    /// </summary>
+    public static string VersionString { get; } = ResolveVersion();
+
+    private static string ResolveVersion()
+    {
+        // The SDK sets InformationalVersion from $(Version).  It may carry a
+        // "+<source revision>" suffix when source revision info is embedded.
+        string? info = typeof(Cli).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            int plus = info.IndexOf('+');
+            if (plus >= 0)
+            {
+                info = info[..plus];
+            }
+
+            if (info.Length > 0)
+            {
+                return info;
+            }
+        }
+
+        Version? version = typeof(Cli).Assembly.GetName().Version;
+        if (version is null)
+        {
+            return "0.0.0";
+        }
+
+        return $"{version.Major}.{Math.Max(version.Minor, 0)}.{Math.Max(version.Build, 0)}";
+    }
 
     public static CliOptions Parse(string[] args)
     {
