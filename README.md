@@ -323,6 +323,11 @@ math and the client→virtual coordinate conversion for single-monitor,
 multi-monitor and reverse-drag cases — without creating a window, so it can run
 on a build agent or in CI.
 
+It also resolves every P/Invoke declared in `NativeMethods.cs` against its DLL,
+so a symbol declared against the wrong library (e.g. `FillRect`, which lives in
+`user32.dll`) fails the self-test instead of crashing the first time the overlay
+paints.
+
 Manual checks worth doing on a real machine:
 
 1. Select a region on the primary monitor; verify the printed numbers match a

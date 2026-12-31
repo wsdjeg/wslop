@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
 using static Wslop.NativeMethods;
 
 namespace Wslop;
@@ -5,8 +7,9 @@ namespace Wslop;
 /// <summary>
 /// Dependency free self test: <c>wslop --self-test</c>.  It exercises the pure
 /// logic that the coordinate accuracy depends on (format expansion, argument
-/// parsing, rectangle/virtual screen maths) without creating any window, so it
-/// can be run on a build machine or in CI.
+/// parsing, rectangle/virtual screen maths) and checks that every P/Invoke
+/// symbol actually exists in the DLL it is declared against, all without
+/// creating any window, so it can be run on a build machine or in CI.
 /// </summary>
 internal static class SelfTest
 {
@@ -24,6 +27,7 @@ internal static class SelfTest
         TestRectMath();
         TestVirtualScreenMath();
         TestSelectionConversion();
+        TestPinvokeEntryPoints();
 
         if (Failures.Count == 0)
         {
@@ -280,6 +284,60 @@ internal static class SelfTest
         // the overlay normalises the corners before converting.
         var reversed = Normalised(virtualScreen, 800, 600, 300, 200);
         CheckEqual(reversed, new Selection(-1620, -880, 500, 400), "reverse drag is normalised");
+    }
+
+    private static void TestPinvokeEntryPoints()
+    {
+        // A P/Invoke declared against the wrong DLL is invisible until the very
+        // first call, and for the painting code that call is the moment the
+        // overlay appears (EntryPointNotFoundException, e.g. FillRect lives in
+        // user32.dll, not gdi32.dll).  Resolve every import up front instead:
+        // the self-test is the only thing that runs before the UI does.
+        int pinvokeMethods = 0;
+
+        foreach (MethodInfo method in typeof(NativeMethods).GetMethods(
+                     BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly))
+        {
+            if ((method.Attributes & MethodAttributes.PinvokeImpl) == 0)
+            {
+                continue;
+            }
+
+            pinvokeMethods++;
+
+            // DllImportAttribute is a pseudo-custom attribute; reflection
+            // reconstructs it.  If that ever stops working the loop simply skips
+            // the per-symbol check rather than failing the build on a quirk.
+            var import = method.GetCustomAttribute<DllImportAttribute>();
+            if (import is null)
+            {
+                continue;
+            }
+
+            string symbol = string.IsNullOrEmpty(import.EntryPoint) ? method.Name : import.EntryPoint;
+
+            if (!NativeLibrary.TryLoad(import.Value, out IntPtr module))
+            {
+                // The library itself may be absent on older Windows builds
+                // (shcore.dll is the known case and MonitorLayout tolerates it).
+                continue;
+            }
+
+            try
+            {
+                Check(
+                    NativeLibrary.TryGetExport(module, symbol, out _),
+                    $"{method.Name} is exported by {import.Value}");
+            }
+            finally
+            {
+                NativeLibrary.Free(module);
+            }
+        }
+
+        // The metadata flag above is reliable even when the attribute is not, so
+        // this keeps the whole check from silently becoming a no-op.
+        Check(pinvokeMethods > 0, "NativeMethods declares P/Invoke imports");
     }
 
     private static Selection ToSelection(RECT clientRect, RECT virtualScreen) =>

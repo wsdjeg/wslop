@@ -356,6 +356,12 @@ internal static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool KillTimer(IntPtr hWnd, UIntPtr uIDEvent);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern int FillRect(IntPtr hdc, ref RECT lprc, IntPtr hbr);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern int DrawTextW(IntPtr hdc, string lpchText, int cchText, ref RECT lprc, uint format);
+
     // ------------------------------------------------------------ gdi32
 
     [DllImport("gdi32.dll", SetLastError = true)]
@@ -372,9 +378,6 @@ internal static class NativeMethods
 
     [DllImport("gdi32.dll", SetLastError = true)]
     public static extern IntPtr SelectObject(IntPtr hdc, IntPtr hObject);
-
-    [DllImport("gdi32.dll", SetLastError = true)]
-    public static extern int FillRect(IntPtr hdc, ref RECT lprc, IntPtr hbr);
 
     [DllImport("gdi32.dll", SetLastError = true)]
     public static extern int SetBkMode(IntPtr hdc, int mode);
@@ -398,9 +401,6 @@ internal static class NativeMethods
         uint iQuality,
         uint iPitchAndFamily,
         string? pszFaceName);
-
-    [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern int DrawTextW(IntPtr hdc, string lpchText, int cchText, ref RECT lprc, uint format);
 
     [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool GetTextExtentPoint32W(IntPtr hdc, string lpString, int c, out SIZE psizl);
