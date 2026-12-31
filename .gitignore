@@ -15,3 +15,6 @@ artifacts/
 Thumbs.db
 desktop.ini
 
+# Local task runner config (machine specific absolute paths)
+.tasks.toml
+
