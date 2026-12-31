@@ -15,7 +15,7 @@
 
     <AssemblyName>wslop</AssemblyName>
     <RootNamespace>Wslop</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Product>wslop</Product>
     <Description>A slop compatible screen region selector for Windows 11.</Description>
     <Copyright>Copyright (C) 2026 Eric Wong</Copyright>
