@@ -27,6 +27,7 @@ internal static class SelfTest
         TestRectMath();
         TestVirtualScreenMath();
         TestSelectionConversion();
+        TestShellName();
         TestPinvokeEntryPoints();
 
         if (Failures.Count == 0)
@@ -284,6 +285,27 @@ internal static class SelfTest
         // the overlay normalises the corners before converting.
         var reversed = Normalised(virtualScreen, 800, 600, 300, 200);
         CheckEqual(reversed, new Selection(-1620, -880, 500, 400), "reverse drag is normalised");
+    }
+
+    private static void TestShellName()
+    {
+        // Only the shells that block on the console input buffer may get an
+        // Enter handed back on exit (see ConsoleIo.RestoreShellPrompt).  Getting
+        // this list wrong means typing into an unrelated program, so pin it down.
+        Check(ConsoleIo.IsShellName("cmd.exe"), "cmd.exe is treated as a shell");
+        Check(ConsoleIo.IsShellName("CMD.EXE"), "shell matching is case insensitive");
+
+        // PowerShell keeps the line being edited in PSReadLine's own buffer, so a
+        // queued Enter could submit a half typed command: it must not be listed.
+        Check(!ConsoleIo.IsShellName("powershell.exe"), "powershell.exe is not treated as a shell");
+        Check(!ConsoleIo.IsShellName("pwsh.exe"), "pwsh.exe is not treated as a shell");
+
+        // Everything else - editors, job runners, test hosts - is left alone.
+        Check(!ConsoleIo.IsShellName("nvim.exe"), "nvim.exe is not treated as a shell");
+        Check(!ConsoleIo.IsShellName("explorer.exe"), "explorer.exe is not treated as a shell");
+        Check(!ConsoleIo.IsShellName(string.Empty), "an empty name is not a shell");
+        Check(!ConsoleIo.IsShellName("cmd.exe.bak"), "a name merely starting with cmd is not a shell");
+        Check(!ConsoleIo.IsShellName("notcmd.exe"), "a name merely ending with cmd is not a shell");
     }
 
     private static void TestPinvokeEntryPoints()

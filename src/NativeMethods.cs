@@ -76,6 +76,7 @@ internal static class NativeMethods
     public const int MDT_EFFECTIVE_DPI = 0;
     public const uint MONITORINFOF_PRIMARY = 0x00000001;
 
+    public const int STD_INPUT_HANDLE = -10;
     public const int STD_OUTPUT_HANDLE = -11;
     public const int STD_ERROR_HANDLE = -12;
     public const int ATTACH_PARENT_PROCESS = -1;
@@ -83,6 +84,17 @@ internal static class NativeMethods
     public const uint FILE_TYPE_DISK = 0x0001;
     public const uint FILE_TYPE_CHAR = 0x0002;
     public const uint FILE_TYPE_PIPE = 0x0003;
+
+    public const uint TH32CS_SNAPPROCESS = 0x00000002;
+
+    // Console input: wslop only ever queues a single Enter keypress (key-down
+    // plus key-up), to hand an interactive shell the input it is blocked on
+    // (see ConsoleIo.RestoreShellPrompt).  The character has to be CR, not LF:
+    // conhost's line editor treats '\r' as end-of-line.
+    public const ushort KEY_EVENT = 0x0001;
+    public const ushort VK_RETURN = 0x0D;
+    public const ushort VK_RETURN_SCANCODE = 0x1C;
+    public const ushort VK_RETURN_CHAR = 0x000D;
 
     public static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
 
@@ -224,6 +236,74 @@ internal static class NativeMethods
         public uint flags;
         public uint time;
         public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct COORD
+    {
+        public short X;
+        public short Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SMALL_RECT
+    {
+        public short Left;
+        public short Top;
+        public short Right;
+        public short Bottom;
+    }
+
+    /// <summary>
+    /// Console screen buffer state.  Only dwCursorPosition is read: a column
+    /// greater than zero means something (a shell prompt) is already on the
+    /// current line - see ConsoleIo.PromptAlreadyPrinted.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CONSOLE_SCREEN_BUFFER_INFO
+    {
+        public COORD dwSize;
+        public COORD dwCursorPosition;
+        public ushort wAttributes;
+        public SMALL_RECT srWindow;
+        public COORD dwMaximumWindowSize;
+    }
+
+    /// <summary>
+    /// One console input record, KEY_EVENT view.  INPUT_RECORD is a tagged
+    /// union, but wslop only ever writes a single key event, so the union is
+    /// flattened into this struct instead of being declared (and marshalled)
+    /// as one.  UnicodeChar is a <c>ushort</c> on purpose: a <c>char</c>
+    /// field would be marshalled as one byte under the default Ansi CharSet
+    /// and silently shift every field after it.
+    /// </summary>
+    [StructLayout(LayoutKind.Explicit)]
+    public struct INPUT_RECORD
+    {
+        [FieldOffset(0)] public ushort EventType;
+        [FieldOffset(4)] public int bKeyDown;                 // BOOL
+        [FieldOffset(8)] public ushort wRepeatCount;
+        [FieldOffset(10)] public ushort wVirtualKeyCode;
+        [FieldOffset(12)] public ushort wVirtualScanCode;
+        [FieldOffset(14)] public ushort UnicodeChar;
+        [FieldOffset(16)] public uint dwControlKeyState;
+    }
+
+    /// <summary>PROCESSENTRY32W - Toolhelp32 process list entry.</summary>
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
     }
 
     // ------------------------------------------------------------ delegates
@@ -428,6 +508,11 @@ internal static class NativeMethods
     public static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetConsoleScreenBufferInfo(
+        IntPtr hConsoleOutput,
+        out CONSOLE_SCREEN_BUFFER_INFO lpConsoleScreenBufferInfo);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool WriteFile(
         IntPtr hFile,
         byte[] lpBuffer,
@@ -452,6 +537,28 @@ internal static class NativeMethods
         uint dwCreationDisposition,
         uint dwFlagsAndAttributes,
         IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool WriteConsoleInputW(
+        IntPtr hConsoleInput,
+        INPUT_RECORD[] lpBuffer,
+        uint nLength,
+        out uint lpNumberOfEventsWritten);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetNumberOfConsoleInputEvents(IntPtr hConsoleInput, out uint lpcNumberOfEvents);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
 
     // ------------------------------------------------------------ helpers
 

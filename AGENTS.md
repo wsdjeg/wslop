@@ -72,7 +72,21 @@ src/Properties/PublishProfiles/win-x64.pubxml
    so all input goes to the dim window. `ESC` is caught by a low-level keyboard
    hook with a `GetAsyncKeyState` timer fallback; the hook callback must only
    post a message.
-6. **The version is never hard coded in source.** `Cli.VersionString` reads the
+   The only thing allowed to touch the console input buffer is
+   `ConsoleIo.RestoreShellPrompt`: an interactive `cmd.exe` does not wait for a
+   GUI-subsystem process, so wslop queues the single Enter it is blocked on.
+   Keep that path gated exactly as it is (nothing redirected, prompt already
+   printed, empty input buffer, parent is `cmd.exe`) — relaxing any one of
+   those gates starts typing into other programs. The console input *mode* must
+   not be consulted: under ConPTY those bits belong to the pseudoconsole.
+   `powershell.exe` / `pwsh.exe` must stay out of `KnownShells`: PSReadLine
+   keeps the edited line in its own buffer, so a queued Enter could submit a
+   half-typed command.
+6. **Standard handles are read before `AttachConsole`**, never after: the call
+   rewrites the process' handle table, so re-reading `GetStdHandle` would
+   replace a redirected stdout/stderr with the console handle and lose the
+   redirection (breaking `wslop.exe -f ... > out.txt`).
+7. **The version is never hard coded in source.** `Cli.VersionString` reads the
    assembly's `InformationalVersion`, which comes from `<Version>` in
    `src/wslop.csproj` or from `-p:Version=...` injected by CI;
    `IncludeSourceRevisionInInformationalVersion=false` keeps it free of any
