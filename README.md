@@ -22,6 +22,26 @@ wslop.exe -f '{"x":%x,"y":%y,"w":%w,"h":%h}'
 - **Plain Win32** — no WPF, no WinForms, no third-party libraries, no external
   screenshot tool.
 
+## Download
+
+The current release is **v0.1.0**. Grab the single-file executable straight
+from GitHub (no .NET runtime needed):
+
+| File | Link |
+| --- | --- |
+| `wslop-v0.1.0-win-x64.exe` | [download](https://github.com/wsdjeg/wslop/releases/download/v0.1.0/wslop-v0.1.0-win-x64.exe) |
+| `SHA256SUMS.txt` | [download](https://github.com/wsdjeg/wslop/releases/download/v0.1.0/SHA256SUMS.txt) |
+
+```powershell
+# verify, then rename so it can live on PATH as wslop.exe
+(Get-FileHash .\wslop-v0.1.0-win-x64.exe -Algorithm SHA256).Hash.ToLower()
+Rename-Item .\wslop-v0.1.0-win-x64.exe wslop.exe
+wslop.exe --version          # wslop 0.1.0
+```
+
+All releases (including the rolling `prerelease` build of `master`) are on the
+[releases page](https://github.com/wsdjeg/wslop/releases).
+
 ## Requirements
 
 - Windows 10 1803+ / Windows 11
@@ -92,7 +112,7 @@ To cut a release by hand, bump `<Version>` in `src/wslop.csproj` and either
 push the matching tag:
 
 ```bash
-git tag v1.1.0 && git push origin v1.1.0
+git tag v0.1.0 && git push origin v0.1.0
 ```
 
 or commit with `chore: release` in the message and let the workflow print the
