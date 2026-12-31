@@ -28,6 +28,7 @@ internal static class SelfTest
         TestVirtualScreenMath();
         TestSelectionConversion();
         TestShellName();
+        TestTrailingBreak();
         TestPinvokeEntryPoints();
 
         if (Failures.Count == 0)
@@ -306,6 +307,26 @@ internal static class SelfTest
         Check(!ConsoleIo.IsShellName(string.Empty), "an empty name is not a shell");
         Check(!ConsoleIo.IsShellName("cmd.exe.bak"), "a name merely starting with cmd is not a shell");
         Check(!ConsoleIo.IsShellName("notcmd.exe"), "a name merely ending with cmd is not a shell");
+    }
+
+    private static void TestTrailingBreak()
+    {
+        // On the interactive-console path the trailing newline is withheld and
+        // handed over to the echo of the queued Enter (see ConsoleIo.WriteTo).
+        // Splitting it off has to be exact: a mis-detected break either drops a
+        // newline (the result would run into cmd's prompt) or leaves one behind
+        // (a blank line between the result and the prompt).
+        Check(ConsoleIo.TrailingBreak("{\"x\":1}\n") == "\n", "a lone LF is a trailing break");
+        Check(ConsoleIo.TrailingBreak("{\"x\":1}\r\n") == "\r\n", "CR LF is a trailing break");
+        Check(ConsoleIo.TrailingBreak("{\"x\":1}") is null, "text without a break has none");
+        Check(ConsoleIo.TrailingBreak("\n") == "\n", "a bare LF is a trailing break");
+        Check(ConsoleIo.TrailingBreak("{\"x\":1}\n\n") == "\n", "only the last break is taken");
+        Check(ConsoleIo.TrailingBreak(string.Empty) is null, "empty text has no break");
+
+        // The break must be cut off, not the character before it: JSON output
+        // that lost its closing brace would be a corrupt result.
+        Check("{\"x\":1}" + ConsoleIo.TrailingBreak("{\"x\":1}\r\n") == "{\"x\":1}\r\n",
+            "text plus its break round-trips");
     }
 
     private static void TestPinvokeEntryPoints()

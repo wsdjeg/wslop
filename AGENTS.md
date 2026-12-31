@@ -82,6 +82,14 @@ src/Properties/PublishProfiles/win-x64.pubxml
    `powershell.exe` / `pwsh.exe` must stay out of `KnownShells`: PSReadLine
    keeps the edited line in its own buffer, so a queued Enter could submit a
    half-typed command.
+   The other half of the same fix, `ConsoleIo.ReclaimPromptLine`, may only blank
+   the prompt row when the console cursor is still exactly where cmd's stray
+   prompt ended (that check is the proof the row was not reused by anything
+   else); it must never blank rows above it. On that path the trailing newline
+   of stdout is withheld, because the echo of the queued Enter provides it —
+   writing both leaves a blank line between the result and the fresh prompt.
+   Any redirected stream (Neovim, pipes, files) must keep its exact bytes,
+   including the single trailing newline.
 6. **Standard handles are read before `AttachConsole`**, never after: the call
    rewrites the process' handle table, so re-reading `GetStdHandle` would
    replace a redirected stdout/stderr with the console handle and lose the

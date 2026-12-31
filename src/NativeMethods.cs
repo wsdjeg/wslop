@@ -512,6 +512,17 @@ internal static class NativeMethods
         IntPtr hConsoleOutput,
         out CONSOLE_SCREEN_BUFFER_INFO lpConsoleScreenBufferInfo);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool FillConsoleOutputCharacterW(
+        IntPtr hConsoleOutput,
+        char cCharacter,
+        uint nLength,
+        COORD dwWriteCoord,
+        out uint lpNumberOfCharsWritten);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetConsoleCursorPosition(IntPtr hConsoleOutput, COORD dwCursorPosition);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool WriteFile(
         IntPtr hFile,

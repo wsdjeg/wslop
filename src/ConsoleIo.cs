@@ -23,11 +23,21 @@ namespace Wslop;
 ///
 /// An interactive cmd.exe does not wait for a GUI subsystem process: it prints
 /// the next prompt the moment wslop is created and then blocks reading a
-/// command line.  Our output lands behind that prompt, so the terminal looks
-/// wedged until a key is pressed.  Whether the shell waits is decided from the
-/// PE subsystem field before wslop even runs and cannot be changed from here,
-/// but the Enter it is waiting for can be queued into the console input buffer
-/// on the way out - see <see cref="RestoreShellPrompt"/>.
+/// command line.  Whether the shell waits is decided from the PE subsystem
+/// field before wslop even runs and cannot be changed from here, but the two
+/// consequences of it can:
+///
+///   * that stray prompt line is erased and our output takes its place - see
+///     <see cref="ReclaimPromptLine"/>, otherwise the result would turn up
+///     below a prompt nobody ever answered:
+///     <code>
+///     C:\dir&gt;wslop.exe
+///     C:\dir&gt;            &lt;- printed by cmd before wslop had started
+///     {"x":...}
+///     </code>
+///   * the Enter cmd is blocked on is queued into the console input buffer on
+///     the way out - see <see cref="RestoreShellPrompt"/> - and its echo is
+///     what ends our last line, so that newline is not written twice.
 ///
 /// Write errors are swallowed: a caller that closed the pipe early must not
 /// make the tool crash.
@@ -57,6 +67,13 @@ internal static class ConsoleIo
     private const int PromptWaitMs = 30;
     private const int PromptPollMs = 10;
 
+    // How long to wait for the console to echo the queued Enter as a line break.
+    // The console host writes the echo as soon as it picks the record up, so
+    // this window is generous; it only runs out when input echo is switched
+    // off, in which case the withheld newline has to be written by hand.
+    private const int EchoWaitMs = 60;
+    private const int EchoPollMs = 10;
+
     private static HandleWriter? _stdout;
     private static HandleWriter? _stderr;
 
@@ -70,16 +87,50 @@ internal static class ConsoleIo
     private static bool _restorePrompt;
 
     /// <summary>
-    /// True once the matching stream has been moved off cmd's prompt line, so
-    /// the newline is written at most once per handle.  Kept per stream: an
-    /// error on stderr must still let stdout start on its own line.
+    /// The console output handle, kept for the cursor operations cmd's stray
+    /// prompt needs (<see cref="ReclaimPromptLine"/>).  Only set when
+    /// <see cref="_restorePrompt"/> is true, i.e. when both streams are a real
+    /// console and a prompt is already on screen.
     /// </summary>
-    private static bool _stdoutLineBroken;
-    private static bool _stderrLineBroken;
+    private static IntPtr _consoleOut;
+
+    /// <summary>
+    /// Where cmd's premature prompt ends: its row, and its width in cells.  The
+    /// width is what makes the row safe to blank - see
+    /// <see cref="ReclaimPromptLine"/>.
+    /// </summary>
+    private static short _promptRow = -1;
+    private static short _promptLength;
+
+    /// <summary>
+    /// True once cmd's stray prompt has been dealt with.  One flag for both
+    /// streams: stdout and stderr share a console, so they share its single
+    /// cursor, and the second write must not repeat the dance.  The streams
+    /// only ever get here together, because a redirected stream leaves
+    /// <see cref="_restorePrompt"/> false.
+    /// </summary>
+    private static bool _promptLineHandled;
+
+    /// <summary>
+    /// The line break withheld from the last write, because the echo of the
+    /// Enter queued in <see cref="RestoreShellPrompt"/> provides it: cmd echoes
+    /// the key as a line break and then prints its fresh prompt behind it.
+    /// Writing our own break as well would leave an empty line between the
+    /// result and that prompt.  Null when nothing is being withheld.
+    /// </summary>
+    private static string? _deferredBreak;
+
+    /// <summary>Where the withheld write left the cursor, i.e. where the echo has to move it away from.</summary>
+    private static COORD _deferredCursor;
+
+    /// <summary>The stream the break is withheld from; the fallback writes it back there.</summary>
+    private static HandleWriter? _deferredWriter;
 
     /// <summary>Called once, before anything is written.</summary>
     public static void Initialize()
     {
+        ResetState();
+
         // Snapshot the handles *before* touching the console: AttachConsole
         // rewrites the process' standard handle table, so a redirected
         // stdout/stderr would be replaced by a console handle and the
@@ -112,7 +163,8 @@ internal static class ConsoleIo
 
         // Both streams are console handles (nothing redirected) and a prompt is
         // already on screen: cmd printed it because it does not wait for a GUI
-        // process, so it needs its Enter back (see RestoreShellPrompt).
+        // process, so it needs its Enter back (see RestoreShellPrompt) and its
+        // prompt line reclaimed (see ReclaimPromptLine).
         //
         // This is deliberately not tied to whether AttachConsole was needed:
         // when cmd launches us with handle inheritance the console handles are
@@ -127,45 +179,217 @@ internal static class ConsoleIo
         _stderr = OpenWriter(errHandle);
     }
 
-    public static void WriteOut(string text)
-    {
-        EnsureOwnLine(_stdout, ref _stdoutLineBroken);
-        _stdout?.Write(text);
-    }
+    public static void WriteOut(string text) => WriteTo(_stdout, text);
 
-    public static void WriteError(string text)
-    {
-        EnsureOwnLine(_stderr, ref _stderrLineBroken);
-        _stderr?.Write(text);
-    }
+    public static void WriteError(string text) => WriteTo(_stderr, text);
 
-    /// <summary>
-    /// Starts our output on a fresh line when cmd's prompt is already sitting
-    /// on the current one (<see cref="_restorePrompt"/>), so the numbers do not
-    /// run into the prompt text.  Only ever happens on an attached console -
-    /// a redirected run never sets the flag, so the byte stream is untouched.
-    /// </summary>
-    private static void EnsureOwnLine(HandleWriter? writer, ref bool alreadyBroken)
+    /// <summary>Writes to a stream, making room for the text on the console first.</summary>
+    private static void WriteTo(HandleWriter? writer, string text)
     {
-        if (!_restorePrompt || alreadyBroken || writer is null)
+        if (writer is null || text.Length == 0)
         {
             return;
         }
 
-        alreadyBroken = true;
+        // A break withheld by the previous write has to land before this text:
+        // an error and its "try --help" hint are two writes and must stay on
+        // two lines.
+        WriteDeferredBreak();
+
+        bool strayPrompt = _restorePrompt && writer.IsConsole;
+
+        if (strayPrompt)
+        {
+            BeginOutput(writer);
+        }
+
+        // On the interactive-console path the Enter queued on the way out is
+        // echoed as a line break by the console host, and that echo is what
+        // ends the last line - cmd prints its fresh prompt behind it.  So the
+        // trailing break is withheld here and only written if the echo never
+        // arrives (see FinishDeferredBreak).
+        if (strayPrompt && TrailingBreak(text) is { } tail)
+        {
+            writer.Write(text[..^tail.Length]);
+
+            if (GetConsoleScreenBufferInfo(_consoleOut, out CONSOLE_SCREEN_BUFFER_INFO after))
+            {
+                _deferredCursor = after.dwCursorPosition;
+                _deferredWriter = writer;
+                _deferredBreak = tail;
+                return;
+            }
+
+            // The cursor cannot be read, so the echo cannot be waited for:
+            // write the break ourselves rather than risk losing a newline.
+            writer.Write(tail);
+            return;
+        }
+
+        writer.Write(text);
+    }
+
+    /// <summary>
+    /// Gives the text the row cmd's stray prompt is sitting on, or starts it on
+    /// a fresh line below that prompt.
+    ///
+    /// Only the interactive-console path gets here: a redirected run never sets
+    /// <see cref="_restorePrompt"/>, so what Neovim, pipes and files read is
+    /// untouched.
+    /// </summary>
+    private static void BeginOutput(HandleWriter writer)
+    {
+        if (_promptLineHandled)
+        {
+            return;
+        }
+
+        _promptLineHandled = true;
+
+        if (ReclaimPromptLine())
+        {
+            // The cursor now sits at column 0 of the reclaimed row.
+            return;
+        }
+
+        // The prompt is still on the current line and could not be reclaimed, so
+        // start below it instead of running the numbers into prompt text.
         writer.Write("\r\n");
+    }
+
+    /// <summary>
+    /// Blanks the prompt cmd printed before wslop started and moves the cursor
+    /// back to the start of that row, so the result takes the prompt's place
+    /// instead of turning up below a prompt nobody answered:
+    /// <code>
+    /// C:\dir&gt;wslop.exe
+    /// C:\dir&gt;          &lt;- printed by cmd before wslop had started
+    /// {"x":...}        &lt;- would land here, below a stray prompt line
+    /// </code>
+    ///
+    /// The console cursor is shared with every other program attached to that
+    /// console, so its position is what proves the row is still ours: cmd left
+    /// it at the end of the prompt and nothing has written since.  If it moved
+    /// (the user typed, a background job printed something) the row is left
+    /// alone and the output starts on a fresh line below it.  A prompt longer
+    /// than the window width wraps and leaves its first half on the row above;
+    /// only the row the cursor is on is blanked, so that half stays visible -
+    /// nothing that is not ours is touched.
+    ///
+    /// Returns false when the row was not reclaimed.
+    /// </summary>
+    private static bool ReclaimPromptLine()
+    {
+        if (_promptLength <= 0 || !IsValidHandle(_consoleOut))
+        {
+            return false;
+        }
+
+        if (!GetConsoleScreenBufferInfo(_consoleOut, out CONSOLE_SCREEN_BUFFER_INFO info)
+            || info.dwCursorPosition.X != _promptLength
+            || info.dwCursorPosition.Y != _promptRow)
+        {
+            return false;
+        }
+
+        var start = new COORD { X = 0, Y = _promptRow };
+
+        // Blanked with spaces rather than "erased": the row keeps its attributes
+        // and a result shorter than the prompt cannot leave its tail showing.
+        if (!FillConsoleOutputCharacterW(_consoleOut, ' ', (uint)_promptLength, start, out uint blanked)
+            || blanked != _promptLength)
+        {
+            return false;
+        }
+
+        return SetConsoleCursorPosition(_consoleOut, start);
+    }
+
+    /// <summary>
+    /// Writes the withheld break right now, because more text follows it in the
+    /// same run.
+    /// </summary>
+    private static void WriteDeferredBreak()
+    {
+        if (_deferredBreak is null)
+        {
+            return;
+        }
+
+        string tail = _deferredBreak;
+        HandleWriter? writer = _deferredWriter;
+
+        _deferredBreak = null;
+        _deferredWriter = null;
+
+        writer?.Write(tail);
+    }
+
+    /// <summary>
+    /// Writes the withheld break unless the echo of the queued Enter provides
+    /// it.
+    ///
+    /// That echo moves the cursor off the cell the text left it on, so the
+    /// movement is the signal that the line is already broken.  Echo is on in
+    /// every normal cmd.exe console, so this normally succeeds immediately; the
+    /// timeout only covers a console that has echo switched off, where the
+    /// result would otherwise lose its terminating newline and run into cmd's
+    /// prompt.
+    /// </summary>
+    private static void FinishDeferredBreak(bool echoExpected)
+    {
+        if (_deferredBreak is null)
+        {
+            return;
+        }
+
+        if (echoExpected)
+        {
+            for (int waited = 0; waited <= EchoWaitMs; waited += EchoPollMs)
+            {
+                // A failed query tells us nothing about the cursor, so keep
+                // waiting: dropping the newline on a read error would be worse
+                // than writing one too many.
+                if (GetConsoleScreenBufferInfo(_consoleOut, out CONSOLE_SCREEN_BUFFER_INFO info)
+                    && (info.dwCursorPosition.X != _deferredCursor.X
+                        || info.dwCursorPosition.Y != _deferredCursor.Y))
+                {
+                    _deferredBreak = null;
+                    _deferredWriter = null;
+                    return;
+                }
+
+                Thread.Sleep(EchoPollMs);
+            }
+        }
+
+        WriteDeferredBreak();
     }
 
     public static void Dispose()
     {
         // Everything has been written by now, so this is the last chance to
         // hand the shell back its prompt.
-        RestoreShellPrompt();
+        bool enterQueued = RestoreShellPrompt();
 
+        // The Enter is in the console input buffer now; the withheld break is
+        // only written if its echo does not turn up.
+        FinishDeferredBreak(enterQueued);
+
+        ResetState();
         _stdout = null;
         _stderr = null;
-        _stdoutLineBroken = false;
-        _stderrLineBroken = false;
+    }
+
+    private static void ResetState()
+    {
+        _restorePrompt = false;
+        _consoleOut = IntPtr.Zero;
+        _promptRow = -1;
+        _promptLength = 0;
+        _promptLineHandled = false;
+        _deferredBreak = null;
+        _deferredWriter = null;
     }
 
     /// <summary>
@@ -173,6 +397,9 @@ internal static class ConsoleIo
     /// which is what tells an interactive cmd.exe apart from a batch file:
     /// cmd waits for a GUI process in a batch file, so the cursor is still at
     /// column 0 there, while interactively it has printed a fresh prompt.
+    ///
+    /// Records where that prompt ends as a side effect, which is what
+    /// <see cref="ReclaimPromptLine"/> later needs.
     /// </summary>
     private static bool PromptAlreadyPrinted(IntPtr consoleOutput)
     {
@@ -186,6 +413,9 @@ internal static class ConsoleIo
             if (GetConsoleScreenBufferInfo(consoleOutput, out CONSOLE_SCREEN_BUFFER_INFO info)
                 && info.dwCursorPosition.X > 0)
             {
+                _consoleOut = consoleOutput;
+                _promptRow = info.dwCursorPosition.Y;
+                _promptLength = info.dwCursorPosition.X;
                 return true;
             }
 
@@ -196,7 +426,9 @@ internal static class ConsoleIo
     }
 
     /// <summary>
-    /// Queues the Enter an interactive cmd.exe is blocked on.
+    /// Queues the Enter an interactive cmd.exe is blocked on, and reports
+    /// whether it was actually queued (its echo is then expected as the line
+    /// break of our last write).
     ///
     /// cmd.exe does not wait for a GUI subsystem process: it prints the next
     /// prompt immediately and then sits in ReadConsole.  wslop's output is
@@ -225,11 +457,11 @@ internal static class ConsoleIo
     /// WriteConsoleInput only reaches the console this process attached to - it
     /// is not a global key injection and cannot hit another window.
     /// </summary>
-    private static void RestoreShellPrompt()
+    private static bool RestoreShellPrompt()
     {
         if (!_restorePrompt)
         {
-            return;
+            return false;
         }
 
         _restorePrompt = false;
@@ -237,17 +469,17 @@ internal static class ConsoleIo
         IntPtr input = GetStdHandle(STD_INPUT_HANDLE);
         if (!IsValidHandle(input) || GetFileType(input) != FILE_TYPE_CHAR)
         {
-            return;
+            return false;
         }
 
         if (!GetNumberOfConsoleInputEvents(input, out uint pending) || pending != 0)
         {
-            return;
+            return false;
         }
 
         if (!ParentIsShell())
         {
-            return;
+            return false;
         }
 
         // cmd.exe only registers a completed line when it sees the key *up* as
@@ -268,7 +500,18 @@ internal static class ConsoleIo
         var up = down;
         up.bKeyDown = 0;
 
-        WriteConsoleInputW(input, new[] { down, up }, 2, out _);
+        return WriteConsoleInputW(input, new[] { down, up }, 2, out _);
+    }
+
+    /// <summary>The line break a piece of text ends with, or null.</summary>
+    internal static string? TrailingBreak(string text)
+    {
+        if (text.EndsWith("\r\n", StringComparison.Ordinal))
+        {
+            return "\r\n";
+        }
+
+        return text.EndsWith('\n') ? "\n" : null;
     }
 
     /// <summary>True when our parent process is one of the known shells.</summary>
@@ -397,6 +640,9 @@ internal static class ConsoleIo
             _handle = handle;
             _isConsole = isConsole;
         }
+
+        /// <summary>True when the handle is a console, i.e. its cursor can be queried and moved.</summary>
+        public bool IsConsole => _isConsole;
 
         public void Write(string text)
         {

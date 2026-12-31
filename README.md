@@ -294,35 +294,55 @@ reader went away.
 `cmd.exe` decides whether to wait for a program from the **PE subsystem field**
 of the executable, before the program starts: a GUI-subsystem process is *not*
 waited for. So when you type `wslop.exe -f ...` at a `cmd.exe` prompt, cmd
-prints the next prompt immediately and then blocks in `ReadConsole`. wslop's
-output is written behind that prompt, and the terminal looks wedged until you
-press Enter.
+prints the next prompt immediately and then blocks in `ReadConsole`. That leaves
+two artefacts, and `ConsoleIo` deals with both:
 
-That wait decision cannot be changed from inside the process, but the keypress
-cmd is blocked on can be supplied directly: on the way out (in
-`ConsoleIo.Dispose`) wslop queues an `Enter` keypress — key-down plus key-up,
-with CR as the character — into the console input buffer with
-`WriteConsoleInputW`. Both records are required: a lone key-down only moves the
-cursor and leaves the prompt unprinted. `WriteConsoleInput` only reaches the
-console wslop attached to — it is not global key injection and can never hit
-another window — and it is further gated on all of:
+```
+C:\dir>wslop.exe
+C:\dir>            <- stray prompt, printed before wslop had even started
+{"x":...}
+```
 
-- nothing was redirected **and** the prompt is already on screen (cursor column
-  > 0), which is what tells an interactive prompt apart from a batch file
-  (cmd *does* wait in a batch file, where the cursor is still at column 0);
-- the console input buffer is empty, so there is no half-typed command the
-  Enter would submit;
-- the parent process is `cmd.exe`.
+1. **The stray prompt line is reclaimed.** `PromptAlreadyPrinted` records the row
+   and column where that prompt ends, and `ReclaimPromptLine` blanks exactly
+   those cells and moves the cursor back to column 0, so the result takes the
+   prompt's place instead of turning up below a prompt nobody answered. The
+   cursor position is what makes this safe: the console cursor is shared with
+   every other program on that console, so if it moved (the user typed, a
+   background job printed) the row is left alone and the output starts on a fresh
+   line below it instead.
+2. **The Enter cmd is blocked on is supplied.** On the way out (in
+   `ConsoleIo.Dispose`) wslop queues an `Enter` keypress — key-down plus key-up,
+   with CR as the character — into the console input buffer with
+   `WriteConsoleInputW`. Both records are required: a lone key-down only moves
+   the cursor and leaves the prompt unprinted. `WriteConsoleInput` only reaches
+   the console wslop attached to — it is not global key injection and can never
+   hit another window — and it is further gated on all of:
+
+   - nothing was redirected **and** the prompt is already on screen (cursor
+     column > 0), which is what tells an interactive prompt apart from a batch
+     file (cmd *does* wait in a batch file, where the cursor is still at
+     column 0);
+   - the console input buffer is empty, so there is no half-typed command the
+     Enter would submit;
+   - the parent process is `cmd.exe`.
+
+   The console echoes that Enter back as a line break, and that echo is what
+   ends our last line, so the newline of the final `WriteOut` is withheld: writing
+   it as well would leave a blank line between the result and the fresh prompt.
+   If the echo does not turn up within a short wait (a console with echo switched
+   off), the withheld newline is written by hand rather than losing it.
 
 The console input *mode* is deliberately not checked: under Windows Terminal /
 ConPTY those mode bits belong to the pseudoconsole, so testing them would
 silently switch the fix off on the most common setup.
 
 Redirected / piped runs (Neovim's `jobstart()`, `system()`, `wslop | ...`,
-scripts) never trigger it: there the shell *is* waiting for wslop and prints the
-prompt itself. PowerShell is deliberately not handled — its prompt is driven by
-PSReadLine, which keeps the line being edited in its own buffer, so a queued
-Enter could submit a partially typed command. Use a pipeline
+scripts) never trigger any of this: there the shell *is* waiting for wslop, no
+prompt is on screen, and the byte stream keeps its single trailing newline.
+PowerShell is deliberately not handled — its prompt is driven by PSReadLine,
+which keeps the line being edited in its own buffer, so a queued Enter could
+submit a partially typed command. Use a pipeline
 (`wslop.exe ... | Write-Output`) or `Start-Process -Wait -PassThru` there.
 
 ## Project layout
@@ -379,12 +399,16 @@ Manual checks worth doing on a real machine:
 5. Start it from Neovim with `jobstart` → no console window appears, no taskbar
    button, and the editor keeps focus.
 6. Run it by hand at an interactive `cmd.exe` prompt → after the selection the
-   prompt comes back on its own, without pressing Enter, and the printed
-   numbers are on their own line.
+   prompt comes back on its own, without pressing Enter; the result replaces the
+   stray prompt line cmd printed ahead of it and is followed directly by the
+   fresh prompt (no blank line in between).
 7. In a `.bat` file, `wslop.exe ...` is waited for and its output captured; the
    queued Enter must never appear there.
 8. `wslop.exe -f '%x %y %w %h' > out.txt` at a `cmd.exe` prompt still writes the
    file (the redirection must survive `AttachConsole`).
+9. `wslop.exe -f '%x %y %w %h' | more` and `jobstart()` from Neovim still print
+   exactly one line with a single trailing newline — the withheld newline and the
+   prompt-line reclaim must not reach a redirected stream.
 
 ## Troubleshooting
 
@@ -392,6 +416,7 @@ Manual checks worth doing on a real machine:
 | --- | --- |
 | Nothing is printed when run from cmd/PowerShell | wslop is a GUI-subsystem binary; if the terminal does not grant a console, redirect explicitly: `wslop.exe -f '%x %y %w %h' > out.txt`. From Neovim/`jobstart` the pipe is used and this is a non-issue. |
 | An extra Enter is needed at an interactive `cmd.exe` prompt | Fixed: `ConsoleIo` queues the Enter cmd is blocked on (see *Why an interactive `cmd.exe` needs an extra Enter*). If it still happens, the parent process is not `cmd.exe` (a wrapper/launcher) or the input buffer was not empty; check with `cmd /c wslop.exe -f '%x %y %w %h'`, which makes cmd wait. |
+| The result shows up below a second `C:\dir>` prompt | That prompt was printed by cmd before wslop had started; `ConsoleIo.ReclaimPromptLine` blanks it and reuses the row. It only does so when the console cursor is still exactly where that prompt ended, so if the user typed or another job printed in the meantime the row is left alone and this is the fallback. |
 | From PowerShell the prompt still returns early | PowerShell is intentionally not handled (PSReadLine keeps the line in its own buffer, so a queued Enter could submit a half-typed command). Use `wslop.exe ... \| Write-Output` or `Start-Process wslop.exe -ArgumentList '...' -Wait -PassThru`. |
 | Coordinates look doubled/halved | A third-party manifest or launcher overrode DPI awareness. Run `wslop.exe --self-test` and check `app.manifest` is embedded in the built EXE. |
 | `ESC` does not cancel | Another program owns a keyboard hook that swallows `ESC`, or the process runs at a different integrity level. Right click always cancels. |
