@@ -2,6 +2,9 @@
 --
 -- Neovim integration for wslop.
 --
+-- Copyright (C) 2026 Eric Wong <wsdjeg@outlook.com>
+-- SPDX-License-Identifier: GPL-3.0-or-later
+--
 -- Drop this file on your runtimepath (e.g. ~/.config/nvim/lua/wslop.lua) and use:
 --
 --     local wslop = require('wslop')

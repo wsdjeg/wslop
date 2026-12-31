@@ -18,6 +18,8 @@
     <Version>1.0.0</Version>
     <Product>wslop</Product>
     <Description>A slop compatible screen region selector for Windows 11.</Description>
+    <Copyright>Copyright (C) 2026 Eric Wong</Copyright>
+    <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
 
     <!-- Keep $(InformationalVersion) == $(Version), i.e. no "+<source sha>"
          suffix, so the version printed by the version flag is exactly the one

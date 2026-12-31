@@ -6,6 +6,9 @@
     Requires the .NET 10 SDK.  Produces a single self contained wslop.exe for
     Windows x64 that needs no runtime installed on the target machine.
 
+    Copyright (C) 2026 Eric Wong <wsdjeg@outlook.com>
+    SPDX-License-Identifier: GPL-3.0-or-later
+
 .EXAMPLE
     .\build.ps1
     .\build.ps1 -Publish

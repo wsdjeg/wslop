@@ -351,6 +351,7 @@ submit a partially typed command. Use a pipeline
 wslop.sln
 build.ps1                          build / publish / self-test helper
 README.md
+LICENSE                            GPL-3.0 (project license)
 .github/
   workflows/release.yml            CI: build, --self-test, prerelease / release
 examples/
@@ -421,4 +422,19 @@ Manual checks worth doing on a real machine:
 | Coordinates look doubled/halved | A third-party manifest or launcher overrode DPI awareness. Run `wslop.exe --self-test` and check `app.manifest` is embedded in the built EXE. |
 | `ESC` does not cancel | Another program owns a keyboard hook that swallows `ESC`, or the process runs at a different integrity level. Right click always cancels. |
 | Selection snapped to a monitor | That is not implemented — the overlay spans the whole virtual desktop; the snap-to-window behaviour of `slop` is intentionally absent. |
+
+## License
+
+Licensed under GPL-3.0 — see [LICENSE](LICENSE).
+
+Copyright (C) 2026 Eric Wong <wsdjeg@outlook.com>
+
+`wslop` is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+PURPOSE. See the GNU General Public License for more details.
 

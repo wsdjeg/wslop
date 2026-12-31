@@ -34,6 +34,7 @@ exits.
 ```
 wslop.sln
 build.ps1                          build / publish / self-test helper
+LICENSE                            GPL-3.0 (project license)
 .github/workflows/release.yml      CI: build + --self-test, prerelease / release
 examples/wslop.lua                 Neovim helper module (async + sync)
 src/wslop.csproj                   .NET 10, WinExe, single-file publish defaults

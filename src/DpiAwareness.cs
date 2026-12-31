@@ -1,3 +1,7 @@
+// wslop - a slop compatible screen region selector for Windows 11
+// Copyright (C) 2026 Eric Wong <wsdjeg@outlook.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 using static Wslop.NativeMethods;
 
 namespace Wslop;
